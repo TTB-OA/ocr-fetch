@@ -88,6 +88,10 @@ def _ocr_settings() -> dict[str, int]:
 # same verdict as the first few pages would cost more than it is worth.
 TEXT_QUALITY_SAMPLE_CHARS = 20_000
 
+# Placed between PDF pages. The newline keeps line-based consumers working; the
+# form feed lets callers recover pages with ``content.split("\f")``.
+PDF_PAGE_SEPARATOR = "\n\f"
+
 
 # ---------------------------------------------------------------------------
 # Text quality & preprocessing helpers
@@ -161,6 +165,15 @@ def _page_render_batches(pages: list[int], batch_size: int) -> Iterator[list[int
         batch.append(page)
     if batch:
         yield batch
+
+
+def _join_pdf_pages(page_texts: list[str]) -> str:
+    """Join pages so that splitting on form feed yields exactly one entry per page.
+
+    Form feeds already inside a page (pypdf emits them for some math glyphs, and
+    Tesseract may append one) are replaced so they can't pass for page breaks.
+    """
+    return PDF_PAGE_SEPARATOR.join(page_text.replace("\f", " ") for page_text in page_texts)
 
 
 def _pdf_page_count(file_path: str) -> int:
@@ -289,6 +302,9 @@ def convert_pdf_to_markdown(file_path: str) -> tuple[str, str]:
     OCR is only applied to the pages whose embedded text is unreadable, so a
     mostly machine-readable PDF with a few scanned inserts keeps its good text
     and only the bad pages are rasterized.
+
+    Pages are separated by ``"\\n\\f"``; ``content.split("\\f")`` gives one entry
+    per page, blank pages included.
     """
     try:
         with open(file_path, 'rb') as f:
@@ -302,9 +318,11 @@ def convert_pdf_to_markdown(file_path: str) -> tuple[str, str]:
                 else:
                     raise
 
-        text = "\n".join(page_texts)
+        text = _join_pdf_pages(page_texts)
 
-        if _is_text_quality_good(text):
+        # Judge the text without page separators: form feeds are non-printable
+        # and would push documents with sparse pages below the threshold.
+        if _is_text_quality_good("\n".join(page_texts)):
             logger.info("Extracted text from text-based PDF: %s", file_path)
             return text, 'pypdf_text'
 
@@ -341,12 +359,15 @@ def convert_pdf_to_markdown(file_path: str) -> tuple[str, str]:
                     for index, page_text in enumerate(page_texts)
                 ]
             else:
-                merged = [ocr_pages[page] for page in sorted(ocr_pages)]
+                # Pages that could not be rendered stay as blanks so later pages
+                # keep their position.
+                total_pages = max(_pdf_page_count(file_path), *ocr_pages)
+                merged = [ocr_pages.get(page, "") for page in range(1, total_pages + 1)]
 
             partial = bool(page_texts) and len(ocr_pages) < len(page_texts)
             method = 'pytesseract_ocr_pdf_partial' if partial else 'pytesseract_ocr_pdf'
             logger.info("OCR succeeded on scanned PDF (%s): %s", method, file_path)
-            return "\n".join(merged), method
+            return _join_pdf_pages(merged), method
 
         logger.warning("OCR returned empty output for %s; returning extracted text fallback.", file_path)
         return text, 'pypdf_text_low_quality'

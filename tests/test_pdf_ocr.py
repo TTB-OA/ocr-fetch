@@ -85,3 +85,67 @@ def test_ocr_settings_from_env(monkeypatch):
     monkeypatch.setenv("PDF_OCR_WORKERS", "1")
     settings = converters._ocr_settings()
     assert settings == {"dpi": 72, "render_batch": 8, "workers": 1}
+
+
+def _no_ocr(*_args, **_kwargs):
+    raise AssertionError("OCR should not run")
+
+
+def test_embedded_text_splits_into_pages(monkeypatch, pdf_path):
+    monkeypatch.setattr(converters.pypdf, "PdfReader", _fake_reader(["", GOOD_PAGE, "", "Last page.", ""]))
+    monkeypatch.setattr(converters, "_ocr_pdf_pages", _no_ocr)
+    content, method = converters.convert_pdf_to_markdown(pdf_path)
+    assert method == "pypdf_text"
+    assert content == f"\n\f{GOOD_PAGE}\n\f\n\fLast page.\n\f"
+    assert [p.strip() for p in content.split("\f")] == ["", GOOD_PAGE, "", "Last page.", ""]
+
+
+def test_form_feeds_inside_a_page_are_not_page_breaks(monkeypatch, pdf_path):
+    monkeypatch.setattr(converters.pypdf, "PdfReader", _fake_reader([f"{GOOD_PAGE}\fmore", GOOD_PAGE]))
+    monkeypatch.setattr(converters, "_ocr_pdf_pages", _no_ocr)
+    content, _ = converters.convert_pdf_to_markdown(pdf_path)
+    assert content.split("\f") == [f"{GOOD_PAGE} more\n", GOOD_PAGE]
+
+
+def test_page_separator_does_not_affect_quality_check(monkeypatch, pdf_path):
+    pages = [f"word{i} abcdefgh"[:12] for i in range(40)]
+    # Guard: with the separators included, this document would fail the check.
+    assert not converters._is_text_quality_good(converters.PDF_PAGE_SEPARATOR.join(pages))
+    monkeypatch.setattr(converters.pypdf, "PdfReader", _fake_reader(pages))
+    monkeypatch.setattr(converters, "_ocr_pdf_pages", _no_ocr)
+    content, method = converters.convert_pdf_to_markdown(pdf_path)
+    assert method == "pypdf_text"
+    assert len(content.split("\f")) == 40
+
+
+def test_ocr_keeps_blank_pages_in_place(monkeypatch, pdf_path):
+    monkeypatch.setattr(converters.pypdf, "PdfReader", _fake_reader(["", "", GOOD_PAGE, "\x00" * 400]))
+    # Trailing form feeds mimic Tesseract's page separator.
+    monkeypatch.setattr(converters, "_ocr_pdf_pages", lambda _p, _pages=None: {1: "one\n\f", 2: "\f", 4: "four\n\f"})
+    content, method = converters.convert_pdf_to_markdown(pdf_path)
+    assert method == "pytesseract_ocr_pdf_partial"
+    assert [p.strip() for p in content.split("\f")] == ["one", "", GOOD_PAGE, "four"]
+
+
+@pytest.mark.parametrize(
+    ("page_count", "expected"),
+    [
+        (4, ["one", "", "three", ""]),
+        (1, ["one", "", "three"]),  # count unavailable: fall back to the last OCR'd page
+    ],
+)
+def test_unreadable_pdf_keeps_unrendered_pages_blank(monkeypatch, pdf_path, page_count, expected):
+    class _BrokenPage:
+        def extract_text(self):
+            raise ValueError("EI stream not found")
+
+    class _Reader:
+        def __init__(self, _stream):
+            self.pages = [_BrokenPage()]
+
+    monkeypatch.setattr(converters.pypdf, "PdfReader", _Reader)
+    monkeypatch.setattr(converters, "_pdf_page_count", lambda _p: page_count)
+    monkeypatch.setattr(converters, "_ocr_pdf_pages", lambda _p, _pages=None: {1: "one", 3: "three"})
+    content, method = converters.convert_pdf_to_markdown(pdf_path)
+    assert method == "pytesseract_ocr_pdf"
+    assert [p.strip() for p in content.split("\f")] == expected

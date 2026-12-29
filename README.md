@@ -22,7 +22,7 @@ Or pin to a tag:
 dependencies = ["ocr-fetch"]
 
 [tool.uv.sources]
-ocr-fetch = { git = "https://github.com/TTB-OA/ocr-fetch.git", tag = "v0.3.0" }
+ocr-fetch = { git = "https://github.com/TTB-OA/ocr-fetch.git", tag = "v0.4.0" }
 ```
 
 ### System dependencies
@@ -84,6 +84,23 @@ Requests send browser-style `DOWNLOAD_HEADERS`, since some CDNs (e.g. downloads.
 return 403 for the default `python-requests` user agent. Downloads larger than `max_bytes`
 (default `MAX_DOWNLOAD_BYTES` = 500 MiB) are refused up front from `Content-Length`, or aborted
 mid-stream with the partial file removed.
+
+### PDF page boundaries
+
+Since 0.4.0, PDF pages are separated by `"\n\f"` (newline, form feed) instead of `"\n"`, for both
+embedded text and OCR output. Splitting on the form feed gives one entry per page, including blank
+pages:
+
+```python
+pages = markdown.split("\f")
+```
+
+- Form feeds inside a page's own text are replaced with spaces, so they never look like page breaks.
+- `split("\n")` returns the same number of lines as before, but the first line of each later page
+  starts with `\f`. `str.splitlines()` also breaks on `\f`, so it returns an extra empty line per
+  page boundary.
+- PDFs inside a ZIP archive have their text stripped, so leading and trailing blank pages are lost.
+- If OCR is needed and neither pypdf nor Poppler can read the page count, only page 1 is returned.
 
 ### PDF OCR
 
