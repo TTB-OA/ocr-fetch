@@ -88,6 +88,9 @@ def _ocr_settings() -> dict[str, int]:
 # same verdict as the first few pages would cost more than it is worth.
 TEXT_QUALITY_SAMPLE_CHARS = 20_000
 
+# Repetitive pages need at least this many distinct words to skip OCR.
+REPETITIVE_MIN_DISTINCT_WORDS = 20
+
 # Placed between PDF pages. The newline keeps line-based consumers working; the
 # form feed lets callers recover pages with ``content.split("\f")``.
 PDF_PAGE_SEPARATOR = "\n\f"
@@ -97,8 +100,29 @@ PDF_PAGE_SEPARATOR = "\n\f"
 # Text quality & preprocessing helpers
 # ---------------------------------------------------------------------------
 
-def _is_text_quality_good(text: str) -> bool:
-    """Heuristic check to avoid trusting low-quality extracted PDF text."""
+def _is_readable_despite_repetition(words: list[str], sample: str) -> bool:
+    """True if repetitive text is made of real words rather than font garbage.
+
+    Tables and legal lists repeat the same terms, while text with a broken font
+    mapping comes out as glyph codes (``/g58/g72``) or strings without vowels. Text
+    with few distinct words, such as a stamp over a scan, is not accepted.
+    """
+    if len({w.lower() for w in words}) < REPETITIVE_MIN_DISTINCT_WORDS:
+        return False
+    letter_runs = re.findall(r"[A-Za-z]+", sample)
+    long_runs = [run for run in letter_runs if len(run) >= 3]
+    if not long_runs:
+        return False
+    mean_length = sum(map(len, letter_runs)) / len(letter_runs)
+    vowel_share = sum(bool(re.search(r"[aeiouy]", run, re.IGNORECASE)) for run in long_runs) / len(long_runs)
+    return mean_length >= 3.5 and vowel_share >= 0.6
+
+
+def _is_text_quality_good(text: str, *, allow_repetition: bool = False) -> bool:
+    """Heuristic check to avoid trusting low-quality extracted PDF text.
+
+    ``allow_repetition`` accepts repetitive text that still reads as real words.
+    """
     if not text:
         return False
 
@@ -124,7 +148,9 @@ def _is_text_quality_good(text: str) -> bool:
     alnum_ratio = alnum / total
     unique_ratio = unique_words / len(words) if words else 0.0
 
-    return printable_ratio >= 0.9 and alnum_ratio >= 0.3 and unique_ratio >= 0.2
+    if printable_ratio < 0.9 or alnum_ratio < 0.3:
+        return False
+    return unique_ratio >= 0.2 or (allow_repetition and _is_readable_despite_repetition(words, sample))
 
 
 def _preprocess_image_for_ocr(image: Image.Image) -> Image.Image:
@@ -322,6 +348,8 @@ def convert_pdf_to_markdown(file_path: str) -> tuple[str, str]:
 
         # Judge the text without page separators: form feeds are non-printable
         # and would push documents with sparse pages below the threshold.
+        # Repetition is only excused page by page below: passing the whole
+        # document here would leave its scanned pages blank.
         if _is_text_quality_good("\n".join(page_texts)):
             logger.info("Extracted text from text-based PDF: %s", file_path)
             return text, 'pypdf_text'
@@ -332,7 +360,7 @@ def convert_pdf_to_markdown(file_path: str) -> tuple[str, str]:
             pages_needing_ocr = [
                 index + 1
                 for index, page_text in enumerate(page_texts)
-                if not _is_text_quality_good(page_text)
+                if not _is_text_quality_good(page_text, allow_repetition=True)
             ]
             if not pages_needing_ocr:
                 logger.info("PDF text is good page-by-page, skipping OCR: %s", file_path)
