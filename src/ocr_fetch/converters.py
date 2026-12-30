@@ -4,13 +4,14 @@ Each converter returns a marker string from :mod:`ocr_fetch.errors` instead of
 raising, so a caller can distinguish a failure from empty-but-valid output.
 """
 
+import bisect
 import difflib
 import os
 import re
 import shutil
 import warnings
 import xml.etree.ElementTree as StdET
-from collections import Counter
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
@@ -204,23 +205,31 @@ def _known_word_share(words: list[str], known: set[str]) -> float:
     return found / len(words)
 
 
-def _best_passage_share(words: list[str], page_words: list[str]) -> float:
-    """Largest share of ``words`` found close together in ``page_words``.
+def _best_passage_share(words: list[str], positions: dict[str, list[int]]) -> float:
+    """Largest share of ``words`` found close together on a page.
 
-    Looks at every run of ``page_words`` slightly longer than the line, so words
-    scattered over a form don't count as a copy of the line.
+    ``positions`` maps each word of the page to where it occurs. Words must fall
+    within a run slightly longer than the line, so words scattered over a form
+    don't count as a copy of the line.
     """
-    candidates = sorted(set(page_words))
-    matched = Counter()
-    for word in words:
-        close = [word] if word in candidates else difflib.get_close_matches(word, candidates, 1, OCR_WORD_SIMILARITY)
-        matched.update(close)
     size = len(words) + 2
-    best = max(
-        (matched & Counter(page_words[start:start + size])).total()
-        for start in range(max(1, len(page_words) - size + 1))
-    )
-    return best / len(words)
+    found_at = []
+    for word in words:
+        if word in positions:
+            found_at.append(positions[word])
+            continue
+        close = difflib.get_close_matches(word, positions, max(1, len(positions)), OCR_WORD_SIMILARITY)
+        found_at.append(sorted(place for match in close for place in positions[match]))
+
+    def found_from(start: int) -> int:
+        count = 0
+        for places in found_at:
+            index = bisect.bisect_left(places, start)
+            count += index < len(places) and places[index] < start + size
+        return count
+
+    starts = {place for places in found_at for place in places}
+    return max(map(found_from, starts), default=0) / len(words)
 
 
 def _is_embedded_text_readable(page_text: str, ocr_text: str) -> bool:
@@ -247,12 +256,14 @@ def _add_missing_ocr_lines(page_text: str, ocr_text: str) -> str:
     A line is also kept for a number the embedded text lacks. Numbers must match
     exactly, since one digit is the difference between two values.
     """
-    page_words = _words(page_text)
+    positions: dict[str, list[int]] = defaultdict(list)
+    for place, word in enumerate(_words(page_text)):
+        positions[word].append(place)
     known_numbers = set(_numbers(page_text))
     missing = []
     for line in ocr_text.splitlines():
         words = _words(line)
-        has_new_words = bool(words) and _best_passage_share(words, page_words) < OCR_LINE_KNOWN_WORD_SHARE
+        has_new_words = bool(words) and _best_passage_share(words, positions) < OCR_LINE_KNOWN_WORD_SHARE
         if has_new_words or not known_numbers.issuperset(_numbers(line)):
             missing.append(line.strip())
     if not missing:

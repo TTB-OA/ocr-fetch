@@ -257,6 +257,12 @@ def test_form_line_is_kept_when_its_words_are_only_scattered_on_the_page():
     assert converters._merge_page_text(form, ocr) == f"{form}\n\n{title}"
 
 
+def test_misread_line_is_dropped_when_a_better_match_is_elsewhere():
+    # "hond" is as close to "bond" and "hold" as to "hand", the word it misreads.
+    slide = f"{SLIDE}\nHand\u00a0first\n{GOOD_PAGE}\nBond hold"
+    assert converters._merge_page_text(slide, f"{SLIDE_OCR}Hond farst\n{GOOD_PAGE}\nBond hold") == slide
+
+
 def test_slide_with_remapped_letters_is_replaced_by_ocr():
     letters = string.ascii_lowercase
     for offset in range(1, 26):
