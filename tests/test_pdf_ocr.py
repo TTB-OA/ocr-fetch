@@ -208,3 +208,29 @@ def test_scanned_page_in_repetitive_document_is_still_ocrd(monkeypatch, pdf_path
     assert requested == [[2]]
     assert method == "pytesseract_ocr_pdf_partial"
     assert [p.strip() for p in content.split("\f")] == [REPETITIVE_TABLE, "scanned text", REPETITIVE_TABLE]
+
+
+# Slide text whose non-breaking spaces and short lines fail the printable check.
+SLIDE = "Naming\n\u2013 Must\u00a0be\u00a0N&A\u00a0if\u00a0artificial\n\u2013 If\u00a0WONF\u00a0is\u00a0used,\u00a0natural\nmust\u00a0be\nincluded"
+
+
+def test_slide_keeps_embedded_text_and_gains_screenshot_text(monkeypatch, pdf_path):
+    # Guard: this page is sent to OCR.
+    assert not converters._is_text_quality_good(SLIDE, allow_repetition=True)
+    monkeypatch.setattr(converters.pypdf, "PdfReader", _fake_reader([SLIDE, SLIDE]))
+    ocr = "e Naming\n- If WOMF is used, naturai\nmust be\nincluded\n\nVolume (GAL): 0.51\nEligible Alcohol (%): 5\n| =\n\f"
+    monkeypatch.setattr(converters, "_ocr_pdf_pages", lambda _p, pages=None: {p: ocr for p in pages or []})
+    content, method = converters.convert_pdf_to_markdown(pdf_path)
+    combined = SLIDE + "\n\nVolume (GAL): 0.51\nEligible Alcohol (%): 5"
+    assert content == converters.PDF_PAGE_SEPARATOR.join([combined, combined])
+    assert method == "pytesseract_ocr_pdf"
+
+
+def test_slide_without_extra_ocr_text_is_unchanged():
+    assert converters._merge_page_text(SLIDE, "Naming\nMust be N&A if artificial") == SLIDE
+    assert converters._merge_page_text(SLIDE, " \n") == SLIDE
+
+
+@pytest.mark.parametrize("garbage", ["\x00" * 400, "\ufffd\x01 " * 80, GLYPH_CODES, ""])
+def test_unreadable_page_is_replaced_by_ocr(garbage):
+    assert converters._merge_page_text(garbage, "scanned text") == "scanned text"

@@ -4,6 +4,7 @@ Each converter returns a marker string from :mod:`ocr_fetch.errors` instead of
 raising, so a caller can distinguish a failure from empty-but-valid output.
 """
 
+import difflib
 import os
 import re
 import shutil
@@ -100,6 +101,14 @@ COMMON_LETTER_PAIRS = frozenset(
 )
 REPETITIVE_MIN_COMMON_PAIR_SHARE = 0.33
 
+# Line breaks and Unicode spaces, which str.isprintable() rejects (all but " ").
+_WHITESPACE = re.compile("[\t\n\v\f\r\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
+
+# An OCR line is added to a page's embedded text when fewer than this share of its
+# words are already there. Matching is approximate so misread copies are dropped.
+OCR_LINE_KNOWN_WORD_SHARE = 0.6
+OCR_WORD_SIMILARITY = 0.75
+
 # Placed between PDF pages. The newline keeps line-based consumers working; the
 # form feed lets callers recover pages with ``content.split("\f")``.
 PDF_PAGE_SEPARATOR = "\n\f"
@@ -163,6 +172,48 @@ def _is_text_quality_good(text: str, *, allow_repetition: bool = False) -> bool:
     if printable_ratio < 0.9 or alnum_ratio < 0.3:
         return False
     return unique_ratio >= 0.2 or (allow_repetition and _is_readable_despite_repetition(words, sample))
+
+
+def _is_embedded_text_readable(page_text: str) -> bool:
+    """True if a page sent to OCR has embedded text that should still be kept.
+
+    Slides with short lines or non-breaking spaces fail the quality check only
+    because those characters count as unprintable. Such pages often hold
+    screenshots too, so they are still OCR'd and the two texts combined.
+    """
+    return _is_text_quality_good(_WHITESPACE.sub(" ", page_text), allow_repetition=True)
+
+
+def _add_missing_ocr_lines(page_text: str, ocr_text: str) -> str:
+    """Append the OCR lines that hold text the embedded text lacks, such as screenshots."""
+    def words_of(text: str) -> list[str]:
+        return [word for word in re.findall(r"[a-z0-9]+", text.lower()) if len(word) >= 3]
+
+    known = set(words_of(page_text))
+    candidates = sorted(known)
+    missing = []
+    for line in ocr_text.splitlines():
+        words = words_of(line)
+        if not words:
+            continue
+        found = sum(
+            word in known or bool(difflib.get_close_matches(word, candidates, 1, OCR_WORD_SIMILARITY))
+            for word in words
+        )
+        if found / len(words) < OCR_LINE_KNOWN_WORD_SHARE:
+            missing.append(line.strip())
+    if not missing:
+        return page_text
+    return page_text.rstrip() + "\n\n" + "\n".join(missing)
+
+
+def _merge_page_text(page_text: str, ocr_text: str) -> str:
+    """Final text of a page that was OCR'd."""
+    if not ocr_text.strip():
+        return page_text
+    if _is_embedded_text_readable(page_text):
+        return _add_missing_ocr_lines(page_text, ocr_text)
+    return ocr_text
 
 
 def _preprocess_image_for_ocr(image: Image.Image) -> Image.Image:
@@ -339,7 +390,9 @@ def convert_pdf_to_markdown(file_path: str) -> tuple[str, str]:
 
     OCR is only applied to the pages whose embedded text is unreadable, so a
     mostly machine-readable PDF with a few scanned inserts keeps its good text
-    and only the bad pages are rasterized.
+    and only the bad pages are rasterized. A page that fails only over its line
+    breaks or non-breaking spaces keeps its embedded text, followed by any OCR
+    lines that text lacks.
 
     Pages are separated by ``"\\n\\f"``; ``content.split("\\f")`` gives one entry
     per page, blank pages included.
@@ -395,7 +448,7 @@ def convert_pdf_to_markdown(file_path: str) -> tuple[str, str]:
         if any(page_text.strip() for page_text in ocr_pages.values()):
             if page_texts:
                 merged = [
-                    ocr_pages[index + 1] if ocr_pages.get(index + 1, "").strip() else page_text
+                    _merge_page_text(page_text, ocr_pages.get(index + 1, ""))
                     for index, page_text in enumerate(page_texts)
                 ]
             else:
