@@ -99,15 +99,17 @@ COMMON_LETTER_PAIRS = frozenset(
     "th he in er an re on at en nd ti es or te of ed is it al ar st to nt ng se "
     "ha as ou io le ve co me de hi ri ro ic ne ea ra ce li ch ll be ma si om ur".split()
 )
-REPETITIVE_MIN_COMMON_PAIR_SHARE = 0.33
-
-# Line breaks and Unicode spaces, which str.isprintable() rejects (all but " ").
-_WHITESPACE = re.compile("[\t\n\v\f\r\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]")
+MIN_COMMON_PAIR_SHARE = 0.33
 
 # An OCR line is added to a page's embedded text when fewer than this share of its
 # words are already there. Matching is approximate so misread copies are dropped.
 OCR_LINE_KNOWN_WORD_SHARE = 0.6
 OCR_WORD_SIMILARITY = 0.75
+
+# Text with remapped letters shares almost no words with the OCR text. Below this
+# share, embedded text must also pass the letter-pair test to be kept; OCR can miss
+# most of a slide whose embedded text is fine.
+EMBEDDED_MIN_OCR_AGREEMENT = 0.4
 
 # Placed between PDF pages. The newline keeps line-based consumers working; the
 # form feed lets callers recover pages with ``content.split("\f")``.
@@ -117,6 +119,16 @@ PDF_PAGE_SEPARATOR = "\n\f"
 # ---------------------------------------------------------------------------
 # Text quality & preprocessing helpers
 # ---------------------------------------------------------------------------
+
+def _common_letter_pair_share(text: str) -> float:
+    """Share of letter pairs in ``text`` that are common in English.
+
+    Distinct words only, so one term repeated down a table can't decide the result.
+    """
+    distinct_runs = {run.lower() for run in re.findall(r"[A-Za-z]{3,}", text)}
+    pairs = [run[i:i + 2] for run in distinct_runs for i in range(len(run) - 1)]
+    return sum(pair in COMMON_LETTER_PAIRS for pair in pairs) / len(pairs) if pairs else 0.0
+
 
 def _is_readable_despite_repetition(words: list[str], sample: str) -> bool:
     """True if repetitive text is made of real words rather than font garbage.
@@ -129,14 +141,10 @@ def _is_readable_despite_repetition(words: list[str], sample: str) -> bool:
     if len({w.lower() for w in words}) < REPETITIVE_MIN_DISTINCT_WORDS:
         return False
     letter_runs = re.findall(r"[A-Za-z]+", sample)
-    # Distinct words only, so one term repeated down a table can't decide the result.
-    distinct_runs = {run.lower() for run in letter_runs if len(run) >= 3}
-    pairs = [run[i:i + 2] for run in distinct_runs for i in range(len(run) - 1)]
-    if not pairs:
+    if not letter_runs:
         return False
     mean_length = sum(map(len, letter_runs)) / len(letter_runs)
-    common_pair_share = sum(pair in COMMON_LETTER_PAIRS for pair in pairs) / len(pairs)
-    return mean_length >= 3.5 and common_pair_share >= REPETITIVE_MIN_COMMON_PAIR_SHARE
+    return mean_length >= 3.5 and _common_letter_pair_share(sample) >= MIN_COMMON_PAIR_SHARE
 
 
 def _is_text_quality_good(text: str, *, allow_repetition: bool = False) -> bool:
@@ -174,33 +182,57 @@ def _is_text_quality_good(text: str, *, allow_repetition: bool = False) -> bool:
     return unique_ratio >= 0.2 or (allow_repetition and _is_readable_despite_repetition(words, sample))
 
 
-def _is_embedded_text_readable(page_text: str) -> bool:
+def _words(text: str) -> list[str]:
+    """Lowercase alphabetic words of 3 or more letters."""
+    return re.findall(r"[^\W\d_]{3,}", text.lower())
+
+
+def _numbers(text: str) -> list[str]:
+    """Numbers with their inner punctuation, such as ``0.51`` or ``12/31/24``."""
+    return re.findall(r"\d+(?:[.,/:-]\d+)*", text)
+
+
+def _known_word_share(words: list[str], known: set[str]) -> float:
+    """Share of ``words`` found in ``known``, allowing for OCR misreads."""
+    candidates = sorted(known)
+    found = sum(
+        word in known or bool(difflib.get_close_matches(word, candidates, 1, OCR_WORD_SIMILARITY))
+        for word in words
+    )
+    return found / len(words)
+
+
+def _is_embedded_text_readable(page_text: str, ocr_text: str) -> bool:
     """True if a page sent to OCR has embedded text that should still be kept.
 
     Slides with short lines or non-breaking spaces fail the quality check only
     because those characters count as unprintable. Such pages often hold
     screenshots too, so they are still OCR'd and the two texts combined.
     """
-    return _is_text_quality_good(_WHITESPACE.sub(" ", page_text), allow_repetition=True)
+    if not _is_text_quality_good(re.sub(r"\s", " ", page_text), allow_repetition=True):
+        return False
+    words = _words(page_text)
+    if not words:
+        return False
+    return (
+        _known_word_share(words, set(_words(ocr_text))) >= EMBEDDED_MIN_OCR_AGREEMENT
+        or _common_letter_pair_share(page_text) >= MIN_COMMON_PAIR_SHARE
+    )
 
 
 def _add_missing_ocr_lines(page_text: str, ocr_text: str) -> str:
-    """Append the OCR lines that hold text the embedded text lacks, such as screenshots."""
-    def words_of(text: str) -> list[str]:
-        return [word for word in re.findall(r"[a-z0-9]+", text.lower()) if len(word) >= 3]
+    """Append the OCR lines that hold text the embedded text lacks, such as screenshots.
 
-    known = set(words_of(page_text))
-    candidates = sorted(known)
+    A line is also kept for a number the embedded text lacks. Numbers must match
+    exactly, since one digit is the difference between two values.
+    """
+    known_words = set(_words(page_text))
+    known_numbers = set(_numbers(page_text))
     missing = []
     for line in ocr_text.splitlines():
-        words = words_of(line)
-        if not words:
-            continue
-        found = sum(
-            word in known or bool(difflib.get_close_matches(word, candidates, 1, OCR_WORD_SIMILARITY))
-            for word in words
-        )
-        if found / len(words) < OCR_LINE_KNOWN_WORD_SHARE:
+        words = _words(line)
+        has_new_words = bool(words) and _known_word_share(words, known_words) < OCR_LINE_KNOWN_WORD_SHARE
+        if has_new_words or not known_numbers.issuperset(_numbers(line)):
             missing.append(line.strip())
     if not missing:
         return page_text
@@ -211,7 +243,7 @@ def _merge_page_text(page_text: str, ocr_text: str) -> str:
     """Final text of a page that was OCR'd."""
     if not ocr_text.strip():
         return page_text
-    if _is_embedded_text_readable(page_text):
+    if _is_embedded_text_readable(page_text, ocr_text):
         return _add_missing_ocr_lines(page_text, ocr_text)
     return ocr_text
 

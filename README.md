@@ -109,7 +109,7 @@ are OCR'd; the rest keep their embedded text (`method='pytesseract_ocr_pdf_parti
 a page that only fails for repeating words, such as a table or legal list, keeps its embedded text
 as long as it reads as real words. Since 0.5.0, a page that fails only because of its line breaks or
 non-breaking spaces (common in slides) keeps its embedded text, followed by a blank line and any OCR
-lines that text lacks, such as text inside screenshots. Pages are
+lines with words or numbers that text lacks, such as text inside screenshots. Pages are
 rendered in grayscale batches and OCR'd concurrently. Tune with environment variables (read on
 first OCR, so loading a `.env` after import works):
 

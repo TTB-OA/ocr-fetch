@@ -234,3 +234,29 @@ def test_slide_without_extra_ocr_text_is_unchanged():
 @pytest.mark.parametrize("garbage", ["\x00" * 400, "\ufffd\x01 " * 80, GLYPH_CODES, ""])
 def test_unreadable_page_is_replaced_by_ocr(garbage):
     assert converters._merge_page_text(garbage, "scanned text") == "scanned text"
+
+
+SLIDE_OCR = "Naming\nMust be N&A if artificial\nIf WOMF is used, naturai\nmust be\nincluded\n"
+
+
+@pytest.mark.parametrize("line", ["0.51", "12/31/24", "$4.50", "Naming: 80", "2021 2022 2023"])
+def test_new_numbers_in_screenshots_are_kept(line):
+    slide = SLIDE + "\nin\u00a02024"
+    assert converters._merge_page_text(slide, SLIDE_OCR + "in 2024\n" + line) == f"{slide}\n\n{line}"
+
+
+def test_slide_with_remapped_letters_is_replaced_by_ocr():
+    letters = string.ascii_lowercase
+    for offset in range(1, 26):
+        garbled = _remap_letters(SLIDE, letters[offset:] + letters[:offset])
+        assert converters._merge_page_text(garbled, SLIDE_OCR) == SLIDE_OCR
+
+
+def test_slide_that_ocr_barely_read_keeps_embedded_text():
+    assert converters._merge_page_text(SLIDE, "6 Bureau\n") == f"{SLIDE}\n\n6 Bureau"
+
+
+@pytest.mark.parametrize("line_break", ["\u2028", "\u2029", "\x85"])
+def test_unusual_line_breaks_do_not_discard_embedded_text(line_break):
+    slide = SLIDE.replace("\n", line_break)
+    assert converters._merge_page_text(slide, SLIDE_OCR) == slide
