@@ -1,5 +1,6 @@
 """Partial-page PDF OCR and OCR tuning, exercised without Tesseract/Poppler."""
 
+import string
 from pathlib import Path
 
 import pytest
@@ -160,7 +161,6 @@ REPETITIVE_TABLE = "\n".join(
 )
 # Glyph codes pypdf emits when a font has no usable character mapping.
 GLYPH_CODES = "Privacy Act Information\n" + "/g58/g72/g3/g83/g85/g82/g89/g76/g71/g72" * 60
-NO_VOWELS = " ".join(f"{c}rtk {c}wkh {c}zlqh" for c in "bcdfghjklm") + " " + "wkh zlqh grfxphqw " * 100
 STAMP = "CONFIDENTIAL COPY " * 40
 
 
@@ -174,9 +174,25 @@ def test_readable_repetitive_page_keeps_embedded_text(monkeypatch, pdf_path):
     assert content == REPETITIVE_TABLE
 
 
-@pytest.mark.parametrize("garbage", [GLYPH_CODES, NO_VOWELS, STAMP], ids=["glyph-codes", "no-vowels", "stamp"])
+@pytest.mark.parametrize("garbage", [GLYPH_CODES, STAMP], ids=["glyph-codes", "stamp"])
 def test_unreadable_repetitive_page_is_still_ocrd(garbage):
     assert not converters._is_text_quality_good(garbage, allow_repetition=True)
+
+
+def _remap_letters(text: str, alphabet: str) -> str:
+    return text.translate(str.maketrans(string.ascii_letters, alphabet + alphabet.upper()))
+
+
+@pytest.mark.parametrize("offset", range(1, 26))
+def test_repetitive_page_with_shifted_letters_is_still_ocrd(offset):
+    letters = string.ascii_lowercase
+    shifted = _remap_letters(REPETITIVE_TABLE, letters[offset:] + letters[:offset])
+    assert not converters._is_text_quality_good(shifted, allow_repetition=True)
+
+
+def test_repetitive_page_with_scrambled_letters_is_still_ocrd():
+    scrambled = _remap_letters(REPETITIVE_TABLE, "qwertyuiopasdfghjklzxcvbnm")
+    assert not converters._is_text_quality_good(scrambled, allow_repetition=True)
 
 
 def test_scanned_page_in_repetitive_document_is_still_ocrd(monkeypatch, pdf_path):
