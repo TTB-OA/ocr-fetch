@@ -22,7 +22,7 @@ Or pin to a tag:
 dependencies = ["ocr-fetch"]
 
 [tool.uv.sources]
-ocr-fetch = { git = "https://github.com/TTB-OA/ocr-fetch.git", tag = "v0.5.0" }
+ocr-fetch = { git = "https://github.com/TTB-OA/ocr-fetch.git", tag = "v0.5.1" }
 ```
 
 ### System dependencies

@@ -10,6 +10,7 @@ import re
 import shutil
 import warnings
 import xml.etree.ElementTree as StdET
+from collections import Counter
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
@@ -102,7 +103,8 @@ COMMON_LETTER_PAIRS = frozenset(
 MIN_COMMON_PAIR_SHARE = 0.33
 
 # An OCR line is added to a page's embedded text when fewer than this share of its
-# words are already there. Matching is approximate so misread copies are dropped.
+# words are already there together, in one passage. Matching is approximate so
+# misread copies are dropped.
 OCR_LINE_KNOWN_WORD_SHARE = 0.6
 OCR_WORD_SIMILARITY = 0.75
 
@@ -202,6 +204,25 @@ def _known_word_share(words: list[str], known: set[str]) -> float:
     return found / len(words)
 
 
+def _best_passage_share(words: list[str], page_words: list[str]) -> float:
+    """Largest share of ``words`` found close together in ``page_words``.
+
+    Looks at every run of ``page_words`` slightly longer than the line, so words
+    scattered over a form don't count as a copy of the line.
+    """
+    candidates = sorted(set(page_words))
+    matched = Counter()
+    for word in words:
+        close = [word] if word in candidates else difflib.get_close_matches(word, candidates, 1, OCR_WORD_SIMILARITY)
+        matched.update(close)
+    size = len(words) + 2
+    best = max(
+        (matched & Counter(page_words[start:start + size])).total()
+        for start in range(max(1, len(page_words) - size + 1))
+    )
+    return best / len(words)
+
+
 def _is_embedded_text_readable(page_text: str, ocr_text: str) -> bool:
     """True if a page sent to OCR has embedded text that should still be kept.
 
@@ -226,12 +247,12 @@ def _add_missing_ocr_lines(page_text: str, ocr_text: str) -> str:
     A line is also kept for a number the embedded text lacks. Numbers must match
     exactly, since one digit is the difference between two values.
     """
-    known_words = set(_words(page_text))
+    page_words = _words(page_text)
     known_numbers = set(_numbers(page_text))
     missing = []
     for line in ocr_text.splitlines():
         words = _words(line)
-        has_new_words = bool(words) and _known_word_share(words, known_words) < OCR_LINE_KNOWN_WORD_SHARE
+        has_new_words = bool(words) and _best_passage_share(words, page_words) < OCR_LINE_KNOWN_WORD_SHARE
         if has_new_words or not known_numbers.issuperset(_numbers(line)):
             missing.append(line.strip())
     if not missing:

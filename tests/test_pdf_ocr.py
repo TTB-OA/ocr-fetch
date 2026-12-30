@@ -245,6 +245,18 @@ def test_new_numbers_in_screenshots_are_kept(line):
     assert converters._merge_page_text(slide, SLIDE_OCR + "in 2024\n" + line) == f"{slide}\n\n{line}"
 
 
+def test_form_line_is_kept_when_its_words_are_only_scattered_on_the_page():
+    lines = [
+        "Report losses of spirits", "On hand first of month", "Transferred in bond", "Processing plant number",
+        "Received from dealers and users", "Withdrawn for fuel", "Operations manager signature",
+        "Total gallons shipped", "Monthly total",
+    ]
+    form = "\n".join(lines).replace(" ", "\u00a0")
+    title = "Monthly Report of Processing Operations"
+    ocr = "\n".join([title, *lines])
+    assert converters._merge_page_text(form, ocr) == f"{form}\n\n{title}"
+
+
 def test_slide_with_remapped_letters_is_replaced_by_ocr():
     letters = string.ascii_lowercase
     for offset in range(1, 26):
