@@ -4,12 +4,14 @@ Each converter returns a marker string from :mod:`ocr_fetch.errors` instead of
 raising, so a caller can distinguish a failure from empty-but-valid output.
 """
 
+import bisect
 import difflib
 import os
 import re
 import shutil
 import warnings
 import xml.etree.ElementTree as StdET
+from collections import defaultdict
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
@@ -102,7 +104,8 @@ COMMON_LETTER_PAIRS = frozenset(
 MIN_COMMON_PAIR_SHARE = 0.33
 
 # An OCR line is added to a page's embedded text when fewer than this share of its
-# words are already there. Matching is approximate so misread copies are dropped.
+# words are already there together, in one passage. Matching is approximate so
+# misread copies are dropped.
 OCR_LINE_KNOWN_WORD_SHARE = 0.6
 OCR_WORD_SIMILARITY = 0.75
 
@@ -202,6 +205,33 @@ def _known_word_share(words: list[str], known: set[str]) -> float:
     return found / len(words)
 
 
+def _best_passage_share(words: list[str], positions: dict[str, list[int]]) -> float:
+    """Largest share of ``words`` found close together on a page.
+
+    ``positions`` maps each word of the page to where it occurs. Words must fall
+    within a run slightly longer than the line, so words scattered over a form
+    don't count as a copy of the line.
+    """
+    size = len(words) + 2
+    found_at = []
+    for word in words:
+        if word in positions:
+            found_at.append(positions[word])
+            continue
+        close = difflib.get_close_matches(word, positions, max(1, len(positions)), OCR_WORD_SIMILARITY)
+        found_at.append(sorted(place for match in close for place in positions[match]))
+
+    def found_from(start: int) -> int:
+        count = 0
+        for places in found_at:
+            index = bisect.bisect_left(places, start)
+            count += index < len(places) and places[index] < start + size
+        return count
+
+    starts = {place for places in found_at for place in places}
+    return max(map(found_from, starts), default=0) / len(words)
+
+
 def _is_embedded_text_readable(page_text: str, ocr_text: str) -> bool:
     """True if a page sent to OCR has embedded text that should still be kept.
 
@@ -226,12 +256,14 @@ def _add_missing_ocr_lines(page_text: str, ocr_text: str) -> str:
     A line is also kept for a number the embedded text lacks. Numbers must match
     exactly, since one digit is the difference between two values.
     """
-    known_words = set(_words(page_text))
+    positions: dict[str, list[int]] = defaultdict(list)
+    for place, word in enumerate(_words(page_text)):
+        positions[word].append(place)
     known_numbers = set(_numbers(page_text))
     missing = []
     for line in ocr_text.splitlines():
         words = _words(line)
-        has_new_words = bool(words) and _known_word_share(words, known_words) < OCR_LINE_KNOWN_WORD_SHARE
+        has_new_words = bool(words) and _best_passage_share(words, positions) < OCR_LINE_KNOWN_WORD_SHARE
         if has_new_words or not known_numbers.issuperset(_numbers(line)):
             missing.append(line.strip())
     if not missing:
