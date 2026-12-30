@@ -149,3 +149,46 @@ def test_unreadable_pdf_keeps_unrendered_pages_blank(monkeypatch, pdf_path, page
     content, method = converters.convert_pdf_to_markdown(pdf_path)
     assert method == "pytesseract_ocr_pdf"
     assert [p.strip() for p in content.split("\f")] == expected
+
+
+REPETITIVE_TABLE = "\n".join(
+    f"{number} regional director (compliance) appropriate TTB officer flavored whisky exceeds 2\u00bd% by volume"
+    for number in [
+        "Amend", "removing", "replacing", "section", "introductory", "concluding", "heading",
+        "definition", "bottled", "straight", "blended", "distilled",
+    ] * 4
+)
+# Glyph codes pypdf emits when a font has no usable character mapping.
+GLYPH_CODES = "Privacy Act Information\n" + "/g58/g72/g3/g83/g85/g82/g89/g76/g71/g72" * 60
+NO_VOWELS = " ".join(f"{c}rtk {c}wkh {c}zlqh" for c in "bcdfghjklm") + " " + "wkh zlqh grfxphqw " * 100
+STAMP = "CONFIDENTIAL COPY " * 40
+
+
+def test_readable_repetitive_page_keeps_embedded_text(monkeypatch, pdf_path):
+    # Guard: repetition alone makes this page fail the strict check.
+    assert not converters._is_text_quality_good(REPETITIVE_TABLE)
+    monkeypatch.setattr(converters.pypdf, "PdfReader", _fake_reader([REPETITIVE_TABLE]))
+    monkeypatch.setattr(converters, "_ocr_pdf_pages", _no_ocr)
+    content, method = converters.convert_pdf_to_markdown(pdf_path)
+    assert method == "pypdf_text"
+    assert content == REPETITIVE_TABLE
+
+
+@pytest.mark.parametrize("garbage", [GLYPH_CODES, NO_VOWELS, STAMP], ids=["glyph-codes", "no-vowels", "stamp"])
+def test_unreadable_repetitive_page_is_still_ocrd(garbage):
+    assert not converters._is_text_quality_good(garbage, allow_repetition=True)
+
+
+def test_scanned_page_in_repetitive_document_is_still_ocrd(monkeypatch, pdf_path):
+    monkeypatch.setattr(converters.pypdf, "PdfReader", _fake_reader([REPETITIVE_TABLE, "", REPETITIVE_TABLE]))
+    requested: list[list[int] | None] = []
+
+    def fake_ocr(_path, pages=None):
+        requested.append(pages)
+        return {p: "scanned text" for p in pages or []}
+
+    monkeypatch.setattr(converters, "_ocr_pdf_pages", fake_ocr)
+    content, method = converters.convert_pdf_to_markdown(pdf_path)
+    assert requested == [[2]]
+    assert method == "pytesseract_ocr_pdf_partial"
+    assert [p.strip() for p in content.split("\f")] == [REPETITIVE_TABLE, "scanned text", REPETITIVE_TABLE]

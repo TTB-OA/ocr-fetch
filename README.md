@@ -22,7 +22,7 @@ Or pin to a tag:
 dependencies = ["ocr-fetch"]
 
 [tool.uv.sources]
-ocr-fetch = { git = "https://github.com/TTB-OA/ocr-fetch.git", tag = "v0.4.0" }
+ocr-fetch = { git = "https://github.com/TTB-OA/ocr-fetch.git", tag = "v0.4.1" }
 ```
 
 ### System dependencies
@@ -105,7 +105,9 @@ pages = markdown.split("\f")
 ### PDF OCR
 
 When a PDF's embedded text fails the quality heuristic, only the pages that fail it on their own
-are OCR'd; the rest keep their embedded text (`method='pytesseract_ocr_pdf_partial'`). Pages are
+are OCR'd; the rest keep their embedded text (`method='pytesseract_ocr_pdf_partial'`). Since 0.4.1,
+a page that only fails for repeating words, such as a table or legal list, keeps its embedded text
+as long as it reads as real words. Pages are
 rendered in grayscale batches and OCR'd concurrently. Tune with environment variables (read on
 first OCR, so loading a `.env` after import works):
 
